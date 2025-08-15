@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>prom — Guestbook</title>
+  <meta name="description" content="심플 방명록 (Firebase 실시간 저장)" />
+  <style>
+    :root{
+      --blue-900:#002B66; --blue-800:#004C99; --blue-600:#007ACC; --blue-400:#33A1FF; --blue-200:#B6E0FF;
+      --text:#FFFFFF; --muted:#E7F3FF; --ring: rgba(51,161,255,.5); --radius: 12px;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%}
+    body{
+      margin:0;
+      background: linear-gradient(90deg, var(--blue-900), var(--blue-800), var(--blue-600), var(--blue-400), var(--blue-200));
+      color:var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, "Noto Sans KR", Segoe UI, Roboto, Helvetica, Arial;
+      line-height:1.5; -webkit-font-smoothing: antialiased;
+    }
+    a{color:inherit;text-decoration:none}
+    .wrap{max-width:740px;margin:0 auto;padding:20px}
+    header{position:sticky;top:0;z-index:10;background:rgba(0,0,0,.15);backdrop-filter:saturate(160%) blur(8px);
+      border-bottom:1px solid rgba(255,255,255,.12)}
+    .brand{text-align:center;font-weight:900;letter-spacing:.8px;text-transform:lowercase;font-size:24px;padding:16px 0;color:#fff}
+    .card{background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.18);border-radius:var(--radius);padding:16px}
+    h1{margin:0 0 8px;font-size:18px}
+    label{display:block;font-weight:600;margin:12px 0 6px}
+    input, textarea{
+      width:100%;padding:12px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.25);
+      background:rgba(0,0,0,.25);color:var(--text)
+    }
+    input:focus, textarea:focus{outline:2px solid var(--ring)}
+    .row{display:grid;gap:10px;grid-template-columns:1fr 1fr}
+    @media (max-width:640px){.row{grid-template-columns:1fr}}
+    .btn{display:inline-flex;align-items:center;gap:8px;padding:10px 14px;border-radius:10px;
+      border:1px solid rgba(255,255,255,.25);background:#E7F3FF;color:#013; font-weight:800; cursor:pointer}
+    .btn.secondary{background:transparent;color:#fff}
+    .btn.warn{background:#ff6b6b;color:#001}
+    .hint{color:var(--muted);font-size:13px;margin-top:6px}
+    .tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:14px 0}
+    .empty{color:var(--muted);text-align:center;padding:18px}
+    .entry{border:1px solid rgba(255,255,255,.18);border-radius:12px;padding:12px;margin:10px 0;background:rgba(0,0,0,.22)}
+    .meta{display:flex;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:14px}
+    .name{font-weight:800}
+    .msg{margin:8px 0 0;white-space:pre-wrap}
+    .controls{display:flex;gap:8px;margin-top:8px}
+    .reply-box{margin-top:10px;border-top:1px dashed rgba(255,255,255,.22);padding-top:10px}
+    .replies{border-left:3px solid rgba(255,255,255,.22);margin:10px 0 0 8px;padding-left:12px}
+  </style>
+</head>
+<body>
+  <header><div class="wrap"><div class="brand" aria-label="site logo">prom</div></div></header>
+  <main class="wrap">
+    <section class="card" aria-labelledby="w-title">
+      <h1 id="w-title">방명록</h1>
+      <form id="form">
+        <div class="row">
+          <div>
+            <label for="name">이름</label>
+            <input id="name" name="name" required maxlength="40" placeholder="이름" />
+          </div>
+          <div>
+            <label for="pw">비밀번호 <span class="hint">(삭제/수정용, 해시로 저장)</span></label>
+            <input id="pw" name="pw" type="password" required minlength="4" maxlength="32" placeholder="4~32자" />
+          </div>
+        </div>
+        <label for="msg">메시지</label>
+        <textarea id="msg" name="msg" rows="4" required maxlength="400" placeholder="답글 기능이 있습니다."></textarea>
+        <div class="hint"><span id="count">0</span>/400</div>
+        <div style="margin-top:10px;display:flex;gap:8px">
+          <button class="btn" type="submit">등록</button>
+          <button class="btn secondary" type="reset">초기화</button>
+        </div>
+      </form>
+    </section>
+
+    <div class="tools">
+      <input id="search" placeholder="검색 (이름/내용)" />
+    </div>
+
+    <section id="list" aria-live="polite"></section>
+    <div id="empty" class="empty" hidden>아직 글이 없습니다.</div>
+  </main>
+
+  <!-- Firebase CDN (compat) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-analytics-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+
+  <script>
+    // === 프로젝트 설정 (사용자 제공 값) ===
+    const firebaseConfig = {
+      apiKey: "AIzaSyA3oYYgUGoCReb9TBr6nH7UyqFMWxQIys0",
+      authDomain: "prom-42546.firebaseapp.com",
+      projectId: "prom-42546",
+      storageBucket: "prom-42546.firebasestorage.app",
+      messagingSenderId: "905002681264",
+      appId: "1:905002681264:web:95f7a880aa9a61dc1a8c75",
+      measurementId: "G-E2WT3QV4KS"
+    };
+
+    // === Firebase 초기화 ===
+    firebase.initializeApp(firebaseConfig);
+    try { firebase.analytics(); } catch (e) {}
+    const db = firebase.firestore();
+
+    // ===== helpers =====
+    const $  = (sel)=>document.querySelector(sel);
+    const esc = (s)=> s.replace(/[&<>\"']/g, m=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',\"'\":'&#39;' }[m]));
+    const linkify = (t)=> t.replace(/https?:\\/\\/[^\\s]+/g, u=>`<a href=\"${u}\" target=\"_blank\" rel=\"noopener\">${u}</a>`);
+    const sha256 = async (text)=>{
+      const enc = new TextEncoder().encode(text);
+      const buf = await crypto.subtle.digest('SHA-256', enc);
+      return [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');
+    };
+    const nowKST = ()=>{
+      try{ return new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',dateStyle:'medium',timeStyle:'short'}).format(new Date()); }
+      catch{ return new Date().toLocaleString('ko-KR'); }
+    };
+
+    // ===== state & render =====
+    const listEl = $('#list'); const emptyEl = $('#empty'); const countEl = $('#count'); const msgEl = $('#msg');
+    msgEl.addEventListener('input', ()=> countEl.textContent = msgEl.value.length); countEl.textContent = msgEl.value.length;
+
+    function renderEntry(id, data){
+      const item = document.createElement('article'); item.className='entry'; item.dataset.id=id;
+      item.innerHTML = \`
+        <div class="meta"><span class="name">\${esc(data.name)}</span><span>•</span>
+          <time>\${esc(data.updatedAt || data.createdAtText || '')}</time></div>
+        <div class="msg">\${linkify(esc(data.msg || ''))}</div>
+        <div class="controls">
+          <button class="btn secondary" data-action="reply">답글</button>
+          <button class="btn secondary" data-action="edit">수정</button>
+          <button class="btn warn" data-action="delete">삭제</button>
+        </div>
+        <div class="replies"></div>
+        <div class="reply-box" hidden>
+          <div class="row">
+            <input placeholder="이름" data-ref="r-name" maxlength="40">
+            <input placeholder="비밀번호" data-ref="r-pw" type="password" minlength="4" maxlength="32">
+          </div>
+          <textarea rows="3" placeholder="답글 내용을 입력하세요" data-ref="r-msg" maxlength="400"></textarea>
+          <div style="margin-top:8px;display:flex;gap:8px">
+            <button class="btn" data-action="submit-reply">답글 등록</button>
+            <button class="btn secondary" data-action="cancel-reply">취소</button>
+          </div>
+        </div>\`;
+      return item;
+    }
+
+    function renderReply(rid, r){
+      const el = document.createElement('div'); el.className = 'entry';
+      el.dataset.rid = rid;
+      el.innerHTML = \`
+        <div class="meta"><span class="name">\${esc(r.name)}</span><span>•</span>
+          <time>\${esc(r.updatedAt || r.createdAtText || '')}</time></div>
+        <div class="msg">\${linkify(esc(r.msg))}</div>
+        <div class="controls">
+          <button class="btn secondary" data-action="edit-reply" data-rid="\${rid}">수정</button>
+          <button class="btn warn" data-action="delete-reply" data-rid="\${rid}">삭제</button>
+        </div>\`;
+      return el;
+    }
+
+    // 실시간 목록 구독
+    const entriesCol = db.collection('entries').orderBy('createdAt','desc');
+    let unsubscribeEntries = entriesCol.onSnapshot(async (snap)=>{
+      listEl.innerHTML='';
+      if(snap.empty){ emptyEl.hidden=false; return; } else { emptyEl.hidden=true; }
+      snap.forEach(docSnap=>{
+        const id = docSnap.id; const data = docSnap.data();
+        const node = renderEntry(id, data);
+        listEl.appendChild(node);
+        // replies
+        db.collection('entries').doc(id).collection('replies').orderBy('createdAt','asc')
+          .onSnapshot((rsnap)=>{
+            const container = node.querySelector('.replies');
+            container.innerHTML = '';
+            rsnap.forEach(r=> container.appendChild(renderReply(r.id, r.data())) );
+          });
+      });
+    });
+
+    // 검색(클라이언트 필터링)
+    $('#search').addEventListener('input', (e)=>{
+      const q = e.target.value.trim().toLowerCase();
+      for(const item of listEl.querySelectorAll('.entry[data-id]')){
+        const name = item.querySelector('.name').textContent.toLowerCase();
+        const msg  = item.querySelector('.msg').textContent.toLowerCase();
+        item.style.display = (!q || name.includes(q) || msg.includes(q)) ? '' : 'none';
+      }
+    });
+
+    // 작성
+    $('#form').addEventListener('submit', async (e)=>{
+      e.preventDefault();
+      const name = $('#name').value.trim();
+      const message = $('#msg').value.trim();
+      const pw = $('#pw').value;
+      if(!name || !message || !pw){ alert('이름/메시지/비밀번호를 입력하세요.'); return; }
+      if(message.length>400){ alert('메시지는 400자 이내로 작성해주세요.'); return; }
+      await db.collection('entries').add({
+        name, msg: message, pwHash: await sha256(pw),
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        createdAtText: nowKST(), updatedAt: null
+      });
+      e.target.reset(); $('#count').textContent='0';
+    });
+
+    // 항목 액션들 (수정/삭제/답글)
+    listEl.addEventListener('click', async (e)=>{
+      const btn = e.target.closest('button'); if(!btn) return;
+      const action = btn.dataset.action;
+      const container = btn.closest('.entry');
+      const id = container.closest('[data-id]')?.dataset.id;
+      if(!id) return;
+      const ref = db.collection('entries').doc(id);
+      const snap = await ref.get(); if(!snap.exists) return;
+      const data = snap.data();
+
+      if(action==='reply'){
+        container.querySelector('.reply-box').hidden=false;
+      }else if(action==='cancel-reply'){
+        container.querySelector('.reply-box').hidden=true;
+      }else if(action==='submit-reply'){
+        const box = container.querySelector('.reply-box');
+        const rn = box.querySelector('[data-ref="r-name"]').value.trim();
+        const rp = box.querySelector('[data-ref="r-pw"]').value;
+        const rm = box.querySelector('[data-ref="r-msg"]').value.trim();
+        if(!rn || !rp || !rm){ alert('이름/비밀번호/내용을 입력하세요.'); return; }
+        await ref.collection('replies').add({
+          name: rn, msg: rm, pwHash: await sha256(rp),
+          createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+          createdAtText: nowKST(), updatedAt: null
+        });
+        box.querySelector('[data-ref="r-name"]').value='';
+        box.querySelector('[data-ref="r-pw"]').value='';
+        box.querySelector('[data-ref="r-msg"]').value='';
+        container.querySelector('.reply-box').hidden=true;
+      }else if(action==='delete'){
+        const p = prompt('삭제 비밀번호를 입력하세요'); if(p===null) return;
+        if(await sha256(p)!==data.pwHash){ alert('비밀번호가 올바르지 않습니다.'); return; }
+        // 하위 replies 삭제 후 본문 삭제
+        const replies = await ref.collection('replies').get();
+        const batch = db.batch();
+        replies.forEach(r=> batch.delete(r.ref));
+        batch.delete(ref);
+        await batch.commit();
+      }else if(action==='edit'){
+        const p = prompt('수정 비밀번호를 입력하세요'); if(p===null) return;
+        if(await sha256(p)!==data.pwHash){ alert('비밀번호가 올바르지 않습니다.'); return; }
+        const newMsg = prompt('수정할 내용을 입력하세요', data.msg);
+        if(newMsg===null) return;
+        const t = newMsg.trim(); if(!t || t.length>400){ alert('내용이 비어있거나 400자를 초과했습니다.'); return; }
+        await ref.update({ msg: t, updatedAt: nowKST() });
+      }else if(action==='delete-reply' || action==='edit-reply'){
+        const rid = btn.dataset.rid;
+        const rRef = ref.collection('replies').doc(rid);
+        const rSnap = await rRef.get(); if(!rSnap.exists) return;
+        const rp = prompt(action==='delete-reply' ? '답글 삭제 비밀번호를 입력하세요' : '답글 수정 비밀번호를 입력하세요');
+        if(rp===null) return;
+        if(await sha256(rp)!==rSnap.data().pwHash){ alert('비밀번호가 올바르지 않습니다.'); return; }
+        if(action==='delete-reply'){
+          await rRef.delete();
+        }else{
+          const newMsg = prompt('수정할 내용을 입력하세요', rSnap.data().msg);
+          if(newMsg===null) return;
+          const t = newMsg.trim(); if(!t || t.length>400){ alert('내용이 비어있거나 400자를 초과했습니다.'); return; }
+          await rRef.update({ msg: t, updatedAt: nowKST() });
+        }
+      }
+    });
+
+    // replies의 버튼 클릭을 위해 이벤트 위임으로 data-rid 세팅
+    listEl.addEventListener('DOMNodeInserted', (e)=>{
+      const el = e.target;
+      if(el && el.dataset && el.dataset.rid){
+        // no-op; dataset already present
+      }
+    });
+  </script>
+</body>
+</html>
